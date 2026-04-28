@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>Smart Traffic & Accident Analysis</title>
+
+<script src="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.js"></script>
+<link href="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.css" rel="stylesheet"/>
+
+<style>
+body{margin:0;font-family:Arial;overflow:hidden;}
+#map{width:100%;height:100vh;}
+
+.panel{
+position:absolute;
+top:15px;
+left:15px;
+background:rgba(0,0,0,0.7);
+color:#00f2ff;
+padding:15px;
+border-radius:12px;
+width:270px;
+z-index:10;
+}
+
+button{
+width:100%;
+margin-top:5px;
+padding:6px;
+border:none;
+border-radius:6px;
+background:#00f2ff;
+font-weight:bold;
+cursor:pointer;
+}
+
+.country{background:#00ff99;color:black;}
+.toggle{background:#ffaa00;color:black;}
+</style>
+</head>
+
+<body>
+
+<div class="panel">
+<h3>Smart Traffic System</h3>
+
+<button class="country" onclick="setCountry('uk')">UK</button>
+<button class="country" onclick="setCountry('india')">India</button>
+
+<button onclick="satellite()">Satellite</button>
+<button onclick="threeD()">3D</button>
+<button onclick="twoD()">2D</button>
+
+<button class="toggle" onclick="toggleHeatmap()">Toggle Heatmap</button>
+<button onclick="resetRoute()">Reset Route</button>
+
+<p>Click map:</p>
+<p>1️⃣ Source → 2️⃣ Destination</p>
+</div>
+
+<div id="map"></div>
+
+<script>
+
+mapboxgl.accessToken="pk.eyJ1IjoicHJhbmF2aTEyMyIsImEiOiJjbW9iNzBqMG8wZHZkMm9zaDBlMzBuZWxtIn0.RWRZ97NHFszw3-VqZBAmZw";
+
+let currentCountry="uk";
+let accidentData=[];
+let heatmapVisible=true;
+
+let start=null;
+let end=null;
+
+// 🌍 Map init
+const map=new mapboxgl.Map({
+container:"map",
+style:"mapbox://styles/mapbox/streets-v12",
+center:[-1.5,52.5],
+zoom:6
+});
+
+// 🔥 Load UK data
+fetch("./clusters.json")
+.then(res=>res.json())
+.then(data=>{
+accidentData=data;
+map.on('load', loadHeatmap);
+});
+
+// 🌍 SWITCH COUNTRY
+function setCountry(country){
+
+currentCountry=country;
+
+if(country==="uk"){
+map.flyTo({center:[-1.5,52.5],zoom:6});
+}
+else{
+map.flyTo({center:[78.9629,20.5937],zoom:5});
+}
+
+// reload heatmap only for UK
+if(heatmapVisible && country==="uk") loadHeatmap();
+else removeHeatmap();
+
+}
+
+// 🔥 HEATMAP
+function loadHeatmap(){
+
+if(currentCountry!=="uk") return;
+
+removeHeatmap();
+
+const geojson={
+type:"FeatureCollection",
+features: accidentData
+.sort(()=>0.5-Math.random())
+.slice(0,1500)
+.map(p=>({
+type:"Feature",
+geometry:{
+type:"Point",
+coordinates:[p.Longitude,p.Latitude]
+}
+}))
+};
+
+map.addSource('accidents',{type:'geojson',data:geojson});
+
+map.addLayer({
+id:'heatmap-layer',
+type:'heatmap',
+source:'accidents',
+paint:{
+'heatmap-intensity':0.5,
+'heatmap-radius':12,
+'heatmap-opacity':0.5,
+'heatmap-color':[
+'interpolate',['linear'],['heatmap-density'],
+0,'blue',
+0.3,'green',
+0.6,'yellow',
+1,'red'
+]
+}
+});
+
+}
+
+// ❌ Remove heatmap
+function removeHeatmap(){
+if(map.getLayer('heatmap-layer')) map.removeLayer('heatmap-layer');
+if(map.getSource('accidents')) map.removeSource('accidents');
+}
+
+// 🔘 Toggle
+function toggleHeatmap(){
+heatmapVisible=!heatmapVisible;
+
+if(heatmapVisible && currentCountry==="uk") loadHeatmap();
+else removeHeatmap();
+}
+
+// 📍 CLICK HANDLER
+map.on('click',(e)=>{
+
+const lng=e.lngLat.lng;
+const lat=e.lngLat.lat;
+
+// 📊 Accident count (only UK)
+if(currentCountry==="uk"){
+let count=0;
+
+accidentData.forEach(p=>{
+if(Math.abs(p.Latitude-lat)<0.05 &&
+Math.abs(p.Longitude-lng)<0.05){
+count++;
+}
+});
+
+new mapboxgl.Popup()
+.setLngLat([lng,lat])
+.setHTML("Accidents nearby: "+count)
+.addTo(map);
+}
+
+// 📍 Routing
+if(!start){
+start=[lng,lat];
+new mapboxgl.Marker({color:"green"}).setLngLat(start).addTo(map);
+}
+else if(!end){
+end=[lng,lat];
+new mapboxgl.Marker({color:"red"}).setLngLat(end).addTo(map);
+getRoute();
+}
+
+});
+
+// 🚗 ROUTES
+function getRoute(){
+
+const url=`https://api.mapbox.com/directions/v5/mapbox/driving/${start[0]},${start[1]};${end[0]},${end[1]}?alternatives=true&geometries=geojson&access_token=${mapboxgl.accessToken}`;
+
+fetch(url)
+.then(res=>res.json())
+.then(data=>{
+
+const routes=data.routes;
+
+if(map.getLayer("route")) map.removeLayer("route");
+if(map.getSource("route")) map.removeSource("route");
+
+let bestIndex=0;
+let minTime=routes[0].duration;
+
+routes.forEach((r,i)=>{
+if(r.duration<minTime){
+minTime=r.duration;
+bestIndex=i;
+}
+});
+
+const geojson={
+type:"FeatureCollection",
+features:routes.map((r,i)=>({
+type:"Feature",
+properties:{best:i===bestIndex},
+geometry:r.geometry
+}))
+};
+
+map.addSource("route",{type:"geojson",data:geojson});
+
+map.addLayer({
+id:"route",
+type:"line",
+source:"route",
+paint:{
+"line-width":6,
+"line-color":[
+"case",
+["==",["get","best"],true],
+"green",
+"blue"
+]
+}
+});
+
+});
+}
+
+// 🔄 RESET
+function resetRoute(){
+start=null;
+end=null;
+
+if(map.getLayer("route")) map.removeLayer("route");
+if(map.getSource("route")) map.removeSource("route");
+}
+
+// 🗺 MAP MODES
+function satellite(){
+map.setStyle("mapbox://styles/mapbox/satellite-streets-v12");
+map.once('style.load',()=>{ if(heatmapVisible && currentCountry==="uk") loadHeatmap(); });
+}
+
+function threeD(){
+map.setStyle("mapbox://styles/mapbox/light-v11");
+map.once('style.load',()=>{
+add3DBuildings();
+if(heatmapVisible && currentCountry==="uk") loadHeatmap();
+});
+map.setPitch(60);
+map.setBearing(-20);
+}
+
+function twoD(){
+map.setStyle("mapbox://styles/mapbox/streets-v12");
+map.once('style.load',()=>{ if(heatmapVisible && currentCountry==="uk") loadHeatmap(); });
+map.setPitch(0);
+map.setBearing(0);
+}
+
+// 🏢 Buildings
+function add3DBuildings(){
+const layers=map.getStyle().layers;
+let labelLayerId;
+
+for(let i=0;i<layers.length;i++){
+if(layers[i].type==='symbol' && layers[i].layout['text-field']){
+labelLayerId=layers[i].id;
+break;
+}
+}
+
+map.addLayer({
+'id':'3d-buildings',
+'source':'composite',
+'source-layer':'building',
+'filter':['==','extrude','true'],
+'type':'fill-extrusion',
+'minzoom':15,
+'paint':{
+'fill-extrusion-color':'#aaa',
+'fill-extrusion-height':['get','height'],
+'fill-extrusion-base':['get','min_height'],
+'fill-extrusion-opacity':0.6
+}
+}, labelLayerId);
+}
+
+</script>
+
+</body>
+</html>
